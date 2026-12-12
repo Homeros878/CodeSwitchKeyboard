@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Code-Switch Keyboard</string>
+    <string name="ime_name">Code-Switch (Հայ + EN)</string>
+    <string name="subtype_label">Հայերեն + English</string>
+</resources>
