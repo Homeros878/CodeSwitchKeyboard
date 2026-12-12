@@ -5,10 +5,12 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
+import android.view.WindowInsets
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
@@ -97,7 +99,20 @@ class MainActivity : Activity() {
         col.addView(section("Տվյալներ"))
         col.addView(clearBtn)
 
-        setContentView(ScrollView(this).apply { setBackgroundColor(0xFF16171B.toInt()); addView(col) })
+        val scroll = ScrollView(this).apply { setBackgroundColor(0xFF16171B.toInt()); addView(col) }
+        // Edge-to-edge (Android 15+): keep content clear of the status bar, nav bar and keyboard.
+        scroll.setOnApplyWindowInsetsListener { v, insets ->
+            if (Build.VERSION.SDK_INT >= 30) {
+                val bars = insets.getInsets(WindowInsets.Type.systemBars())
+                val ime = insets.getInsets(WindowInsets.Type.ime())
+                v.setPadding(0, bars.top, 0, maxOf(bars.bottom, ime.bottom))
+            } else {
+                @Suppress("DEPRECATION")
+                v.setPadding(0, insets.systemWindowInsetTop, 0, insets.systemWindowInsetBottom)
+            }
+            insets
+        }
+        setContentView(scroll)
         window.statusBarColor = 0xFF16171B.toInt()
     }
 
