@@ -131,6 +131,8 @@ DROP_N = {"տեսնել", "գտնել", "հասնել", "մտնել", "իջնե�
 
 def verb_forms(w):
     f = {w: 1.0}
+    if not (w.endswith("ել") or w.endswith("ալ")):
+        return f
     def add(x, k): f[x] = max(f.get(x, 0), k)
     if w in IRREG:
         for x in IRREG[w].split(): add(x, .35)
@@ -181,3 +183,17 @@ with open(os.path.join(OUT, "dict_hy.txt"), "w", encoding="utf-8") as fo:
     for w, f in sorted(hy.items(), key=lambda kv: -kv[1]):
         fo.write(f"{w}\t{f}" + (f"\t{disp[w]}" if w in disp else "") + "\n")
 print("hy words:", len(hy))
+
+# ---------------- Russian ----------------
+ru = {}
+rank = 0
+for line in open(os.path.join(HERE, "data/ru_words.txt"), encoding="utf-8"):
+    for w in line.replace("-", " ").split():
+        w = w.lower()
+        ru[w] = max(ru.get(w, 0), int(400000 / (rank + 8)) + 50)
+        if "ё" in w: ru[w.replace("ё", "е")] = ru[w]
+        rank += 1
+with open(os.path.join(OUT, "dict_ru.txt"), "w", encoding="utf-8") as fo:
+    for w, f in sorted(ru.items(), key=lambda kv: -kv[1]):
+        fo.write(f"{w}\t{f}\n")
+print("ru words:", len(ru))

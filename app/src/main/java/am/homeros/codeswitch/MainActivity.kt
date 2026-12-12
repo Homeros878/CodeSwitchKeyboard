@@ -1,8 +1,12 @@
 package am.homeros.codeswitch
 
+import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -18,9 +22,19 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
+import am.homeros.codeswitch.ime.KbTheme
 
 /** Setup screen: enable the keyboard, pick it, tweak settings, try it out. */
 class MainActivity : Activity() {
+
+    companion object {
+        const val EXTRA_REQUEST_MIC = "request_mic"
+        private const val REQ_MIC = 7
+        private const val REQ_IMAGE = 8
+    }
+
+    private lateinit var micBtn: Button
+    private lateinit var themeBox: LinearLayout
 
     private lateinit var status: TextView
     private lateinit var enableBtn: Button
@@ -63,6 +77,22 @@ class MainActivity : Activity() {
         toggle("Լատինատառը դարձնել հայատառ ավտոմատ (barev → բարև)", EngineHolder.K_AUTOTRANSLIT, false)
         toggle("Սովորել իմ գրածից (միայն հեռախոսում)", EngineHolder.K_LEARN, true)
         toggle("Թրթռոց սեղմելիս", EngineHolder.K_HAPTIC, true)
+        toggle("Swipe-ով գրել (մատը չկտրելով)", EngineHolder.K_SWIPE, true)
+        toggle("Թվերի շարք վերևում", EngineHolder.K_NUMROW, false)
+        toggle("Ռուսերեն դասավորություն (🌐 Հայ → EN → РУ)", EngineHolder.K_RU, true)
+
+        col.addView(section("Թեմա"))
+        themeBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(themeBox)
+        buildThemes()
+        col.addView(button("🖼️ Ընտրել նկար ֆոնի համար") {
+            val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*")
+            try { startActivityForResult(i, REQ_IMAGE) } catch (_: Exception) { }
+        })
+
+        col.addView(section("Ձայնային ներածում"))
+        micBtn = button("🎤 Թույլատրել միկրոֆոնը") { requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC) }
+        col.addView(micBtn)
 
         col.addView(section("Փորձիր այստեղ"))
         col.addView(EditText(this).apply {
@@ -85,6 +115,9 @@ class MainActivity : Activity() {
                 • Autocorrect-ը երբեք չի «ուղղում» հայերեն բառը անգլերենի։ Եթե ուղղումը սխալ է, միանգամից սեղմիր ⌫՝ բառը կվերադառնա, և ստեղնաշարն այն կհիշի։
                 • Երկար սեղմելով վերևի շարքի տառերը՝ թվեր։ ո → ու, ե → և, , → ՝, . → ։
                 • Կրկնակի space՝ կետ։ Երկար սեղմել առաջարկը՝ սովորած բառը մոռանալու համար։
+                • Մատը սահեցրու space-ի վրա՝ կուրսորը տեղափոխելու համար, ⌫-ից ձախ՝ ամբողջ բառը ջնջելու համար։
+                • Swipe՝ մատը չկտրելով անցիր տառերի վրայով, բառը կգրվի ինքը։
+                • 😊՝ էմոջիներ։ Վերևի ⋯ կոճակը՝ 📋 պատճենվածներ, 🎤 ձայն, 🎨 թեմա, 🔢 թվեր, ⚙️ կարգավորումներ։
                 """.trimIndent(), 14f, color = 0xFFB8BCC6.toInt()
             )
         )
@@ -114,6 +147,56 @@ class MainActivity : Activity() {
         }
         setContentView(scroll)
         window.statusBarColor = 0xFF16171B.toInt()
+        if (intent?.getBooleanExtra(EXTRA_REQUEST_MIC, false) == true && !micGranted())
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
+    }
+
+    private fun micGranted() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        refresh()
+    }
+
+    private fun buildThemes() {
+        themeBox.removeAllViews()
+        val prefs = EngineHolder.prefs(this)
+        val cur = prefs.getString(EngineHolder.K_THEME, "dark")
+        for (t in KbTheme.ALL) {
+            if (t.id == "image" && !KbTheme.backgroundFile(this).exists()) continue
+            val b = button((if (t.id == cur) "● " else "○ ") + KbTheme.title(t.id)) {
+                prefs.edit().putString(EngineHolder.K_THEME, t.id).apply()
+                buildThemes()
+            }
+            b.background = GradientDrawable().apply {
+                setColor(t.bg); cornerRadius = 12 * dp; setStroke((2 * dp).toInt(), t.accent)
+            }
+            b.setTextColor(t.text)
+            themeBox.addView(b)
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        val uri = data?.data
+        if (requestCode != REQ_IMAGE || resultCode != RESULT_OK || uri == null) return
+        Thread {
+            try {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+                var sample = 1
+                while (bounds.outWidth / (sample * 2) >= 1080) sample *= 2
+                val bmp = contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
+                } ?: return@Thread
+                KbTheme.backgroundFile(this).outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 88, it) }
+                runOnUiThread {
+                    EngineHolder.prefs(this).edit().putString(EngineHolder.K_THEME, "image").apply()
+                    buildThemes()
+                }
+            } catch (_: Exception) { }
+        }.start()
     }
 
     override fun onResume() { super.onResume(); refresh() }
@@ -132,6 +215,10 @@ class MainActivity : Activity() {
         }
         enableBtn.alpha = if (enabled) 0.5f else 1f
         pickBtn.alpha = if (selected) 0.5f else 1f
+        if (::micBtn.isInitialized) {
+            micBtn.text = if (micGranted()) "🎤 Միկրոֆոնը թույլատրված է ✓  (⋯ → 🎤)" else "🎤 Թույլատրել միկրոֆոնը"
+            micBtn.alpha = if (micGranted()) 0.5f else 1f
+        }
         val n = EngineHolder.learnedCount()
         clearBtn.text = if (n > 0) "Ջնջել սովորած բառերը ($n)" else "Ջնջել սովորած բառերը"
     }

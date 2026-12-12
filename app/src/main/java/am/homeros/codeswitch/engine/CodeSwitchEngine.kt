@@ -2,7 +2,7 @@ package am.homeros.codeswitch.engine
 
 import kotlin.math.ln
 
-enum class Lang { HY, EN, HY_LATIN }
+enum class Lang { HY, EN, HY_LATIN, RU }
 enum class Kind { TYPED, CORRECTION, COMPLETION, TRANSLIT, PREDICTION }
 
 data class Suggestion(val text: String, val kind: Kind, val lang: Lang, val score: Float = 0f)
@@ -34,7 +34,9 @@ class CodeSwitchEngine(
     seedLines: Sequence<String>,
     val user: UserModel,
     val settings: EngineSettings = EngineSettings(),
+    ruLines: Sequence<String> = emptySequence(),
 ) {
+    private val ru = Trie(1 shl 12)
     private val en = Trie(1 shl 18)
     private val hy = Trie(1 shl 15)
     private val display = HashMap<String, String>()
@@ -64,6 +66,10 @@ class CodeSwitchEngine(
             keyWords.getOrPut(key) { ArrayList(2) }.add(w to f)
             hyModel.train(key, ln(f + 1f))
         }
+        for (line in ruLines) {
+            val p = line.split('\t'); if (p.size < 2) continue
+            ru.add(p[0], p[1].toIntOrNull() ?: continue)
+        }
         keyWords.values.forEach { l -> l.sortByDescending { it.second }; while (l.size > 4) l.removeAt(l.size - 1) }
         for (line in seedLines) {
             val p = line.split('\t'); if (p.size < 2 || line.startsWith("#")) continue
@@ -80,6 +86,7 @@ class CodeSwitchEngine(
     fun langOf(word: String, ctx: Lang? = null): Lang {
         val w = norm(word)
         if (Translit.hasArmenian(w)) return Lang.HY
+        if (isCyrillic(w)) return Lang.RU
         return detectLatin(w, ctx)
     }
 
@@ -92,7 +99,7 @@ class CodeSwitchEngine(
         s += 0.8f * (ln(hf + 1f) - ln(ef + 1f))
         if (hf > 0 && ef == 0) s += 2f
         if (ef > 0 && hf == 0) s -= 2f
-        s += when (ctx) { Lang.HY, Lang.HY_LATIN -> 1.5f; Lang.EN -> -1.5f; null -> -1.0f }
+        s += when (ctx) { Lang.HY, Lang.HY_LATIN -> 1.5f; Lang.EN -> -1.5f; Lang.RU, null -> -1.0f }
         return if (s > 0) Lang.HY_LATIN else Lang.EN
     }
 
@@ -168,7 +175,16 @@ class CodeSwitchEngine(
         var bestFix: Suggestion? = null
         var bestFixCost = 99f
 
-        if (Translit.hasArmenian(w)) {
+        if (isCyrillic(w)) {
+            // Russian: suggestions only (the dictionary is small, so no automatic replacement).
+            lang = Lang.RU
+            valid = ru.contains(w) || userKnown
+            for ((c, cf) in ru.complete(w, 10)) if (c != w)
+                put(c, Kind.COMPLETION, Lang.RU, ln(cf + 1f) - 1.5f - 0.12f * (c.length - w.length) + ctxBoost(prevWord, c))
+            for (m in ru.fuzzy(w, maxCost(w.length), KeyProximity::subCost, 40)) if (m.word != w)
+                put(m.word, Kind.CORRECTION, Lang.RU, ln(m.freq + 1f) - 3f * m.cost + ctxBoost(prevWord, m.word))
+            addUserCompletions(w, Lang.RU, ::put)
+        } else if (Translit.hasArmenian(w)) {
             lang = Lang.HY
             val f = hyFreq(w)
             valid = f > 0 || userKnown
@@ -221,7 +237,7 @@ class CodeSwitchEngine(
                 val bestEn = raw.filter { it.lang == Lang.EN }.maxOfOrNull { it.score } ?: -5f
                 val k2 = Translit.looseKey(w)
                 var s = 0.6f * (bestHy - bestEn) + 1.2f * (hyModel.score(k2) - enModel.score(k2))
-                s += when (ctx) { Lang.HY, Lang.HY_LATIN -> 1.2f; Lang.EN -> -1.2f; null -> -0.5f }
+                s += when (ctx) { Lang.HY, Lang.HY_LATIN -> 1.2f; Lang.EN -> -1.2f; Lang.RU, null -> -0.5f }
                 if (s > 0) Lang.HY_LATIN else Lang.EN
             }
             valid = ef > 0 || userKnown || (lang == Lang.HY_LATIN && exactHy.isNotEmpty())
@@ -250,6 +266,7 @@ class CodeSwitchEngine(
                 Lang.HY_LATIN -> if (settings.autoTranslit) {
                     auto = cands.values.filter { it.kind == Kind.TRANSLIT }.maxByOrNull { it.score }
                 }
+                Lang.RU -> {}
                 Lang.HY, Lang.EN -> {
                     val fix = bestFix
                     if (!valid && fix != null && bestFixCost <= autoThreshold(w.length) && fix.score > 1.5f) auto = fix
@@ -282,7 +299,7 @@ class CodeSwitchEngine(
 
     private inline fun addUserCompletions(w: String, lang: Lang, put: (String, Kind, Lang, Float) -> Unit) {
         for ((u, c) in user.words) {
-            if (c >= 2 && u.length > w.length && u.startsWith(w) && Translit.hasArmenian(u) == (lang == Lang.HY))
+            if (c >= 2 && u.length > w.length && u.startsWith(w) && scriptOf(u) == scriptOf(w))
                 put(u, Kind.COMPLETION, lang, ln(c * 40f + 1f) - 1f)
         }
     }
@@ -300,12 +317,13 @@ class CodeSwitchEngine(
         val fill = when {
             p == null -> listOf("Ես", "Բարև", "I", "Ինչ", "Hi")
             ctx == Lang.EN -> listOf("the", "to", "and", "I", "you")
+            ctx == Lang.RU -> listOf("и", "я", "не", "что", "в")
             else -> listOf("ու", "էլ", "որ", "ա", "չէ")
         }
         val out = scores.entries.sortedByDescending { it.value }.map { it.key }.toMutableList()
         for (f in fill) if (out.size < n + 2 && out.none { it.equals(f, true) }) out.add(f)
         return out.take(n).map { w ->
-            Suggestion(present(w, ""), Kind.PREDICTION, if (Translit.hasArmenian(w)) Lang.HY else Lang.EN)
+            Suggestion(present(w, ""), Kind.PREDICTION, scriptOf(w))
         }
     }
 
@@ -313,7 +331,11 @@ class CodeSwitchEngine(
 
     fun isDictionaryWord(w: String): Boolean {
         val k = norm(w)
-        return if (Translit.hasArmenian(k)) hyFreq(k) > 0 else enFreq(k) > 0 || keyWords.containsKey(Translit.looseKey(k))
+        return when (scriptOf(k)) {
+            Lang.HY -> hyFreq(k) > 0
+            Lang.RU -> ru.contains(k)
+            else -> enFreq(k) > 0 || keyWords.containsKey(Translit.looseKey(k))
+        }
     }
 
     /** Called for every word the user commits. */
@@ -328,4 +350,37 @@ class CodeSwitchEngine(
     fun rejectCorrection(original: String) {
         if (settings.learn) user.trust(original) else user.trusted.add(norm(original))
     }
+
+    // ------------------------------------------------------------------ scripts & gestures
+
+    private fun isCyrillic(w: String) = w.any { it in '\u0400'..'\u04FF' }
+
+    /** HY for Armenian letters, RU for Cyrillic, EN for everything else. */
+    fun scriptOf(w: String): Lang = when {
+        Translit.hasArmenian(w) -> Lang.HY
+        isCyrillic(w) -> Lang.RU
+        else -> Lang.EN
+    }
+
+    /**
+     * Dictionary words for swipe typing: they start with one of [firsts] and end with one of [lasts].
+     * Returns (word, frequency) pairs, most frequent first. User-learned words are included.
+     */
+    fun gestureCandidates(firsts: Collection<Char>, lasts: Collection<Char>, lang: Lang, perStart: Int = 2500): List<Pair<String, Int>> {
+        val trie = when (lang) { Lang.HY -> hy; Lang.RU -> ru; else -> en }
+        val out = HashMap<String, Int>()
+        for (f in firsts) {
+            for ((w, fr) in trie.complete(f.toString(), perStart)) {
+                if (w.length >= 2 && w.last() in lasts) out[w] = maxOf(out[w] ?: 0, fr)
+            }
+        }
+        for ((u, c) in user.words) {
+            if (c >= 2 && u.length >= 2 && u[0] in firsts && u.last() in lasts && scriptOf(u) == (if (lang == Lang.HY_LATIN) Lang.EN else lang))
+                out[u] = maxOf(out[u] ?: 0, c * 40)
+        }
+        return out.entries.sortedByDescending { it.value }.map { it.key to it.value }
+    }
+
+    /** Context bonus for the gesture decoder (same signal as typing). */
+    fun contextBonus(prev: String?, word: String) = ctxBoost(prev, word)
 }

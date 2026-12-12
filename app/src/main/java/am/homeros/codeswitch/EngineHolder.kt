@@ -17,6 +17,10 @@ object EngineHolder {
     const val K_LEARN = "learn"
     const val K_HAPTIC = "haptic"
     const val K_LAYOUT = "layout"
+    const val K_THEME = "theme"
+    const val K_NUMROW = "numrow"
+    const val K_RU = "ru_enabled"
+    const val K_SWIPE = "swipe"
 
     @Volatile var engine: CodeSwitchEngine? = null
         private set
@@ -41,7 +45,9 @@ object EngineHolder {
             val e = app.assets.open("dict_en.txt").bufferedReader().use { en ->
                 app.assets.open("dict_hy.txt").bufferedReader().use { hy ->
                     app.assets.open("seed_bigrams.txt").bufferedReader().use { seed ->
-                        CodeSwitchEngine(en.lineSequence(), hy.lineSequence(), seed.lineSequence(), user)
+                        app.assets.open("dict_ru.txt").bufferedReader().use { ru ->
+                            CodeSwitchEngine(en.lineSequence(), hy.lineSequence(), seed.lineSequence(), user, ruLines = ru.lineSequence())
+                        }
                     }
                 }
             }
